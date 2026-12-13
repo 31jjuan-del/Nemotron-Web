@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mi Página</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <nav class="container nav">
+      <a href="#" class="logo">MiMarca</a>
+      <button class="nav-toggle" aria-label="Abrir menú" aria-expanded="false" aria-controls="menu">
+        <span class="hamburger"></span>
+      </button>
+      <ul id="menu" class="nav-menu">
+        <li><a href="#inicio">Inicio</a></li>
+        <li><a href="#servicios">Servicios</a></li>
+        <li><a href="#contacto">Contacto</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main>
+    <section id="inicio" class="hero">
+      <div class="container hero-content">
+        <h1>Creo páginas web modernas y rápidas</h1>
+        <p>Semánticas, accesibles y optimizadas para SEO y rendimiento.</p>
+        <a href="#contacto" class="btn btn-primary">Empezar proyecto</a>
+      </div>
+    </section>
+
+    <section id="servicios" class="services section">
+      <div class="container">
+        <h2>Servicios</h2>
+        <div class="grid cards">
+          <article class="card">
+            <h3>Frontend</h3>
+            <p>HTML, CSS, JS, React, Vue, Tailwind...</p>
+          </article>
+          <article class="card">
+            <h3>Rendimiento</h3>
+            <p>Core Web Vitals, lazy loading, optimización.</p>
+          </article>
+          <article class="card">
+            <h3>Accesibilidad</h3>
+            <p>WCAG 2.1, semántica, navegación por teclado.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="contacto" class="contact section">
+      <div class="container">
+        <h2>Contacto</h2>
+        <form id="form-contacto" class="form" novalidate>
+          <div class="form-group">
+            <label for="nombre">Nombre</label>
+            <input type="text" id="nombre" name="nombre" required>
+          </div>
+          <div class="form-group">
+            <label for="email">Email</label>
+            <input type="email" id="email" name="email" required>
+          </div>
+          <div class="form-group">
+            <label for="mensaje">Mensaje</label>
+            <textarea id="mensaje" name="mensaje" rows="5" required></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary">Enviar</button>
+          <p id="form-status" class="sr-only" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>&copy; 2025 MiMarca. Hecho con <span aria-hidden="true">❤️</span> y código limpio.</p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

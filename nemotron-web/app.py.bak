@@ -1,0 +1,459 @@
+import os
+import re
+import io
+import uuid
+import base64
+import zipfile
+import requests
+from flask import Flask, request, jsonify, render_template_string, send_from_directory
+
+app = Flask(__name__)
+
+API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+FILES_DIR = os.path.expanduser("~/nemotron-web/generated_files")
+os.makedirs(FILES_DIR, exist_ok=True)
+
+TEXT_EXTS = (
+    ".json", ".js", ".ts", ".mcfunction", ".lang", ".txt", ".md",
+    ".py", ".html", ".css", ".molang", ".kt", ".java", ".lua", ".sh", ".yml", ".yaml"
+)
+
+SYSTEM_PROMPT = """Eres un asistente técnico avanzado, claro y directo.
+Responde en español salvo que te pidan otro idioma.
+
+Cuando el usuario te pida crear, generar, modificar o entregar un archivo (código, script, config, JSON, texto, etc.), incluye el archivo usando EXACTAMENTE este formato:
+
+[[FILE:nombre_del_archivo.ext]]
+contenido completo del archivo
+[[/FILE]]
+
+Puedes generar varios archivos en una misma respuesta usando varios bloques [[FILE:...]].
+Fuera de los bloques [[FILE:...]], explica brevemente lo que hiciste o cómo usarlo."""
+
+HTML = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Nemotron 3 Ultra Studio</title>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #0b0f14; color: #e6edf3; display: flex; flex-direction: column; height: 100dvh; }
+    header { padding: 10px 14px; background: #131922; border-bottom: 1px solid #26303d; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 8px; }
+    .brand h1 { font-size: 15px; color: #76b900; font-weight: 700; }
+    .hdr-actions { display: flex; gap: 6px; align-items: center; }
+    select { background: #1d2530; color: #e6edf3; border: 1px solid #303c4d; padding: 6px 8px; border-radius: 8px; font-size: 12px; outline: none; }
+    header button { background: #1d2530; color: #d0d7de; border: 1px solid #303c4d; padding: 6px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+    #chat { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+    .msg { max-width: 92%; padding: 12px 14px; border-radius: 14px; line-height: 1.5; font-size: 15px; word-wrap: break-word; }
+    .user { align-self: flex-end; background: #1f6feb; color: #fff; border-bottom-right-radius: 4px; white-space: pre-wrap; }
+    .bot { align-self: flex-start; background: #131922; border: 1px solid #26303d; border-bottom-left-radius: 4px; }
+    .file-badge { display: inline-block; background: rgba(255,255,255,0.14); padding: 4px 8px; border-radius: 6px; font-size: 12px; margin-bottom: 8px; }
+    details.reasoning-box { margin-bottom: 10px; font-size: 12px; color: #9da7b3; background: #0b0f14; padding: 8px 10px; border-radius: 10px; border: 1px solid #232c38; }
+    details.reasoning-box summary { cursor: pointer; font-weight: 600; color: #76b900; user-select: none; }
+    .reasoning-text { margin-top: 8px; white-space: pre-wrap; line-height: 1.45; }
+    .md-body p { margin-bottom: 8px; }
+    .md-body p:last-child { margin-bottom: 0; }
+    .md-body ul, .md-body ol { padding-left: 20px; margin-bottom: 8px; }
+    .md-body code { background: #1d2530; padding: 2px 5px; border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+    .code-wrap { position: relative; margin: 10px 0; border-radius: 10px; overflow: hidden; border: 1px solid #2b3646; background: #090c10; }
+    .code-header { display: flex; justify-content: space-between; align-items: center; background: #18202c; padding: 6px 10px; font-size: 11px; color: #9da7b3; }
+    .copy-btn { background: #263244; color: #e6edf3; border: none; padding: 3px 8px; border-radius: 6px; font-size: 11px; cursor: pointer; }
+    .code-wrap pre { padding: 10px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.45; }
+    .download-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #0c1509; border: 1px solid #76b900; padding: 10px 12px; border-radius: 10px; margin-top: 10px; }
+    .download-meta { display: flex; flex-direction: column; min-width: 0; }
+    .download-name { font-size: 13px; font-weight: 700; color: #e6edf3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .download-sub { font-size: 11px; color: #8db646; }
+    .download-btn { background: #76b900; color: #0b0f14; text-decoration: none; padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+    #attachment-bar { display: none; padding: 8px 12px; background: #131922; border-top: 1px solid #26303d; font-size: 13px; color: #9be82a; justify-content: space-between; align-items: center; }
+    #attachment-bar button { background: none; border: none; color: #ff6b6b; font-weight: bold; font-size: 15px; cursor: pointer; }
+    form { display: flex; gap: 8px; padding: 10px; background: #131922; border-top: 1px solid #26303d; align-items: flex-end; }
+    .attach-btn { background: #1d2530; color: #e6edf3; border: 1px solid #303c4d; border-radius: 12px; padding: 10px 12px; font-size: 16px; cursor: pointer; }
+    textarea { flex: 1; background: #0b0f14; color: #e6edf3; border: 1px solid #303c4d; border-radius: 12px; padding: 10px 12px; font-size: 15px; resize: none; max-height: 130px; outline: none; line-height: 1.4; }
+    button[type="submit"] { background: #76b900; color: #0b0f14; border: none; border-radius: 12px; padding: 10px 15px; font-weight: 700; font-size: 14px; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status-dots::after { content: ""; animation: dots 1.4s steps(4, end) infinite; }
+    @keyframes dots { 0%, 20% { content: ""; } 40% { content: "."; } 60% { content: ".."; } 80%, 100% { content: "..."; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Nemotron 3 Ultra</h1>
+    </div>
+    <div class="hdr-actions">
+      <select id="effort" title="Nivel de razonamiento">
+        <option value="high" selected>Razonamiento: High</option>
+        <option value="medium">Razonamiento: Medium</option>
+        <option value="low">Razonamiento: Low</option>
+        <option value="none">Razonamiento: None</option>
+      </select>
+      <button onclick="clearChat()">Nuevo chat</button>
+    </div>
+  </header>
+
+  <div id="chat"></div>
+
+  <div id="attachment-bar">
+    <span id="attachment-name">📎 archivo</span>
+    <button type="button" onclick="removeAttachment()">✕</button>
+  </div>
+
+  <form id="form">
+    <input type="file" id="file-input" style="display:none" />
+    <button type="button" class="attach-btn" title="Adjuntar archivo" onclick="document.getElementById('file-input').click()">📎</button>
+    <textarea id="input" rows="1" placeholder="Pide código, analiza o genera archivos..."></textarea>
+    <button type="submit" id="send">Enviar</button>
+  </form>
+
+  <script>
+    const chat = document.getElementById("chat");
+    const form = document.getElementById("form");
+    const input = document.getElementById("input");
+    const sendBtn = document.getElementById("send");
+    const effortSelect = document.getElementById("effort");
+    const fileInput = document.getElementById("file-input");
+    const attachmentBar = document.getElementById("attachment-bar");
+    const attachmentName = document.getElementById("attachment-name");
+
+    let history = [];
+    let attachedFile = null;
+
+    input.addEventListener("input", () => {
+      input.style.height = "auto";
+      input.style.height = Math.min(input.scrollHeight, 130) + "px";
+    });
+
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const base64 = (reader.result || "").split(",")[1] || "";
+        attachedFile = { name: file.name, base64: base64 };
+        attachmentName.textContent = `📎 ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+        attachmentBar.style.display = "flex";
+      };
+      reader.readAsDataURL(file);
+    });
+
+    function removeAttachment() {
+      attachedFile = null;
+      fileInput.value = "";
+      attachmentBar.style.display = "none";
+    }
+
+    function enhanceMarkdown(container, markdownText) {
+      if (window.marked) {
+        container.innerHTML = marked.parse(markdownText || "");
+      } else {
+        container.textContent = markdownText || "";
+      }
+
+      container.querySelectorAll("pre").forEach((pre) => {
+        const codeEl = pre.querySelector("code");
+        const langMatch = codeEl && codeEl.className ? codeEl.className.match(/language-([\\w-]+)/) : null;
+        const lang = langMatch ? langMatch[1] : "code";
+        const rawCode = codeEl ? codeEl.textContent : pre.textContent;
+
+        const wrap = document.createElement("div");
+        wrap.className = "code-wrap";
+
+        const header = document.createElement("div");
+        header.className = "code-header";
+
+        const langSpan = document.createElement("span");
+        langSpan.textContent = lang;
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "copy-btn";
+        copyBtn.textContent = "Copiar";
+        copyBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(rawCode);
+            copyBtn.textContent = "¡Copiado!";
+            setTimeout(() => (copyBtn.textContent = "Copiar"), 1400);
+          } catch (_) {
+            copyBtn.textContent = "Error";
+          }
+        };
+
+        header.appendChild(langSpan);
+        header.appendChild(copyBtn);
+
+        const newPre = document.createElement("pre");
+        const newCode = document.createElement("code");
+        newCode.textContent = rawCode;
+        newPre.appendChild(newCode);
+
+        wrap.appendChild(header);
+        wrap.appendChild(newPre);
+        pre.replaceWith(wrap);
+      });
+    }
+
+    function addUserMessage(text, fileName) {
+      const div = document.createElement("div");
+      div.className = "msg user";
+      if (fileName) {
+        const badge = document.createElement("div");
+        badge.className = "file-badge";
+        badge.textContent = "📎 " + fileName;
+        div.appendChild(badge);
+      }
+      const p = document.createElement("div");
+      p.textContent = text || "Archivo adjunto";
+      div.appendChild(p);
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+      return div;
+    }
+
+    function addBotMessage({ text = "", reasoning = "", effortUsed = "", files = [], isThinking = false }) {
+      const div = document.createElement("div");
+      div.className = "msg bot";
+
+      if (isThinking) {
+        div.innerHTML = `<span class="status-dots">Razonando y respondiendo</span>`;
+        chat.appendChild(div);
+        chat.scrollTop = chat.scrollHeight;
+        return div;
+      }
+
+      if (reasoning) {
+        const det = document.createElement("details");
+        det.className = "reasoning-box";
+        const sum = document.createElement("summary");
+        sum.textContent = `🧠 Razonamiento (${effortUsed || "default"})`;
+        const rBody = document.createElement("div");
+        rBody.className = "reasoning-text";
+        rBody.textContent = reasoning;
+        det.appendChild(sum);
+        det.appendChild(rBody);
+        div.appendChild(det);
+      }
+
+      const mdDiv = document.createElement("div");
+      mdDiv.className = "md-body";
+      enhanceMarkdown(mdDiv, text);
+      div.appendChild(mdDiv);
+
+      files.forEach((f) => {
+        const card = document.createElement("div");
+        card.className = "download-card";
+
+        const meta = document.createElement("div");
+        meta.className = "download-meta";
+
+        const name = document.createElement("span");
+        name.className = "download-name";
+        name.textContent = "📦 " + f.name;
+
+        const sub = document.createElement("span");
+        sub.className = "download-sub";
+        sub.textContent = `${f.size_kb || 1} KB · Listo para descargar`;
+
+        meta.appendChild(name);
+        meta.appendChild(sub);
+
+        const link = document.createElement("a");
+        link.className = "download-btn";
+        link.href = f.url;
+        link.download = f.name;
+        link.textContent = "Descargar";
+
+        card.appendChild(meta);
+        card.appendChild(link);
+        div.appendChild(card);
+      });
+
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+      return div;
+    }
+
+    function clearChat() {
+      history = [];
+      chat.innerHTML = "";
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text && !attachedFile) return;
+
+      const currentFile = attachedFile;
+      const currentEffort = effortSelect.value;
+      addUserMessage(text, currentFile ? currentFile.name : "");
+
+      input.value = "";
+      input.style.height = "auto";
+      removeAttachment();
+      sendBtn.disabled = true;
+
+      const thinkingEl = addBotMessage({ isThinking: true });
+
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: history,
+            prompt: text,
+            file: currentFile,
+            effort: currentEffort
+          })
+        });
+        const data = await res.json();
+        thinkingEl.remove();
+
+        if (data.error) {
+          addBotMessage({ text: `**Error:** ${data.error}` });
+        } else {
+          addBotMessage({
+            text: data.reply,
+            reasoning: data.reasoning || "",
+            effortUsed: currentEffort,
+            files: data.files || []
+          });
+          history.push({ role: "user", content: data.sent_user_content || text });
+          history.push({ role: "assistant", content: data.raw_reply || data.reply });
+        }
+      } catch (err) {
+        thinkingEl.remove();
+        addBotMessage({ text: `**Error de conexión:** ${err.message}` });
+      } finally {
+        sendBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
+"""
+
+def parse_uploaded_file(file_obj, user_prompt):
+    fname = os.path.basename(file_obj.get("name", "archivo"))
+    raw_bytes = base64.b64decode(file_obj.get("base64", ""))
+
+    if fname.lower().endswith((".mcaddon", ".mcpack", ".zip")):
+        lines = []
+        total_chars = 0
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                entries = zf.namelist()
+                lines.append(f"Archivo comprimido: {fname} ({len(entries)} entradas)")
+                lines.append("Estructura (primeras 100):\n" + "\n".join(entries[:100]))
+                for entry in entries:
+                    if entry.lower().endswith(TEXT_EXTS):
+                        try:
+                            content = zf.read(entry).decode("utf-8", errors="replace")
+                            chunk = content[:2200]
+                            if total_chars + len(chunk) > 16000:
+                                lines.append("\n[Contenido truncado por límite de tamaño para mantener respuesta rápida]")
+                                break
+                            total_chars += len(chunk)
+                            lines.append(f"\n--- {entry} ---\n{chunk}")
+                        except Exception:
+                            pass
+        except Exception as e:
+            lines.append(f"No se pudo leer el zip/mcaddon: {e}")
+        block = "\n".join(lines)
+    else:
+        text_data = raw_bytes.decode("utf-8", errors="replace")[:18000]
+        block = f"--- ARCHIVO: {fname} ---\n{text_data}"
+
+    instruction = user_prompt or "Analiza este archivo y dime qué contiene, qué errores o mejoras ves, y qué archivos útiles podemos generar o corregir."
+    return f"{instruction}\n\n{block}"
+
+@app.route("/")
+def index():
+    return render_template_string(HTML)
+
+@app.route("/download/<file_id>/<filename>")
+def download_file(file_id, filename):
+    safe_id = os.path.basename(file_id)
+    safe_name = os.path.basename(filename)
+    folder = os.path.join(FILES_DIR, safe_id)
+    return send_from_directory(folder, safe_name, as_attachment=True)
+
+@app.route("/chat", methods=["POST"])
+def chat():
+    if not API_KEY:
+        return jsonify({"error": "No se detectó OPENROUTER_API_KEY en el entorno de Termux."}), 400
+
+    payload = request.json or {}
+    history = payload.get("messages", [])[-8:]
+    user_prompt = (payload.get("prompt") or "").strip()
+    uploaded = payload.get("file")
+    effort = payload.get("effort", "high")
+
+    try:
+        sent_user_content = parse_uploaded_file(uploaded, user_prompt) if uploaded else user_prompt
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history + [
+            {"role": "user", "content": sent_user_content}
+        ]
+
+        body = {
+            "model": MODEL,
+            "messages": messages
+        }
+        if effort in ("none", "low", "medium", "high"):
+            body["reasoning"] = {"effort": effort, "exclude": False}
+
+        res = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {API_KEY}",
+                "Content-Type": "application/json"
+            },
+            json=body,
+            timeout=150
+        )
+        data = res.json()
+        if "error" in data:
+            return jsonify({"error": data["error"].get("message", str(data["error"]))}), 400
+
+        msg = data["choices"][0]["message"]
+        raw_reply = msg.get("content", "") or ""
+        reasoning = msg.get("reasoning", "") or ""
+
+        generated_files = []
+        pattern = re.compile(r"\[\[FILE:(.*?)\]\]\n?(.*?)\n?\[\[/FILE\]\]", re.DOTALL)
+
+        for match in pattern.finditer(raw_reply):
+            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(match.group(1).strip())) or "archivo.txt"
+            file_content = match.group(2)
+            file_id = uuid.uuid4().hex[:8]
+            folder = os.path.join(FILES_DIR, file_id)
+            os.makedirs(folder, exist_ok=True)
+            full_path = os.path.join(folder, safe_name)
+            with open(full_path, "w", encoding="utf-8") as f:
+                f.write(file_content)
+            size_kb = max(1, round(os.path.getsize(full_path) / 1024))
+            generated_files.append({
+                "name": safe_name,
+                "size_kb": size_kb,
+                "url": f"/download/{file_id}/{safe_name}"
+            })
+
+        clean_reply = pattern.sub("", raw_reply).strip()
+        if not clean_reply and generated_files:
+            clean_reply = "Generé los siguientes archivos listos para descargar:"
+
+        return jsonify({
+            "reply": clean_reply,
+            "raw_reply": raw_reply,
+            "reasoning": reasoning,
+            "files": generated_files,
+            "sent_user_content": sent_user_content
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000)

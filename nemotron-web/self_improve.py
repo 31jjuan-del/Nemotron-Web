@@ -1,3 +1,8 @@
+raise SystemExit(
+    "La autoedicion esta deshabilitada temporalmente. "
+    "Revisa los cambios del modelo manualmente antes de aplicarlos."
+)
+
 import os
 import re
 import sys
